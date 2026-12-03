@@ -1,0 +1,33 @@
+[package]
+name = "devworkspace"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build"]
+custom-protocol = ["desktop", "tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true , features = [] }
+
+[dependencies]
+tauri = { version = "2", optional = true, features = [] }
+tauri-plugin-dialog = { version = "2", optional = true }
+rustix = { version = "1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"
+sha1 = "0.11"
+ignore = "0.4"
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "devworkspace"
+path = "src/main.rs"
+required-features = ["desktop"]

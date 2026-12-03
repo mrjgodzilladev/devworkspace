@@ -1,0 +1,28 @@
+{
+  "identifier": "main",
+  "description": "Janela local do DevWorkspace",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-catalog",
+    "allow-register",
+    "allow-edit",
+    "allow-revoke",
+    "allow-remove",
+    "allow-theme",
+    "allow-save-item",
+    "allow-backup",
+    "allow-stack",
+    "allow-git",
+    "allow-entries",
+    "allow-preview",
+    "allow-tools",
+    "allow-open-external",
+    "allow-discover",
+    "allow-import",
+    "allow-search-files",
+    "allow-availability",
+    "allow-cancel"
+  ]
+}
