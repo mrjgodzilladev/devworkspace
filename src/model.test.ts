@@ -29,3 +29,17 @@ describe('catálogo e demonstração isolada', () => {
     expect(quoteShell("/tmp/projeto 'a'")).toBe("'"+"/tmp/projeto "+"'"+"\\''"+"a"+"'"+"\\''"+"'")
   })
 })
+
+it('exporta próximo passo, checklist e objetivo de versão em Markdown', async () => {
+  const {plannerMarkdown} = await import('./planner')
+  const task = emptyItem(1,true)
+  task.title = 'Revisar <HTML>'
+  task.planner!.next = true
+  task.planner!.milestone = '2.0'
+  task.planner!.checklist = [{label:'Validar evidências',done:true}]
+  const markdown = plannerMarkdown('Atlas', [task])
+  expect(markdown).toContain('## Revisar &lt;HTML&gt;')
+  expect(markdown).toContain('2.0')
+  expect(markdown).toContain('Próximo passo')
+  expect(markdown).toContain('- [x] Validar evidências')
+})

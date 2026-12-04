@@ -14,7 +14,23 @@ pub fn now() -> u64 {
 }
 
 #[derive(Serialize)]
+pub struct Evidence {
+    pub category: &'static str,
+    pub source: String,
+    pub detail: String,
+}
+
+#[derive(Serialize)]
+pub struct Requirement {
+    pub tool: &'static str,
+    pub source: &'static str,
+    pub value: String,
+}
+
+#[derive(Serialize)]
 pub struct Stack {
+    pub evidence: Vec<Evidence>,
+    pub requirements: Vec<Requirement>,
     pub technologies: Vec<[&'static str; 2]>,
     pub scripts: Vec<String>,
     pub warnings: Vec<&'static str>,
@@ -22,7 +38,70 @@ pub struct Stack {
 
 pub fn stack(root: &Root) -> crate::Result<Stack> {
     let entries = root.list(".")?;
-    let has = |name| entries.iter().any(|e| e.name == name);
+    let has = |name| entries.iter().any(|e| !e.directory && e.name == name);
+    let mut evidence = Vec::new();
+    let mut requirements = Vec::new();
+    for entry in &entries {
+        let category = match (entry.directory, entry.name.as_str()) {
+            (true, "tests" | "test" | "__tests__") => "Estrutura de testes",
+            (
+                false,
+                "package.json" | "Cargo.toml" | "go.mod" | "pyproject.toml" | "requirements.txt",
+            ) => "Manifest",
+            (
+                false,
+                "package-lock.json"
+                | "npm-shrinkwrap.json"
+                | "pnpm-lock.yaml"
+                | "yarn.lock"
+                | "bun.lock"
+                | "bun.lockb"
+                | "uv.lock"
+                | "poetry.lock"
+                | "Cargo.lock"
+                | "go.sum",
+            ) => "Lockfile ou somas",
+            (false, "README" | "README.md" | "README.rst" | "README.txt") | (true, "docs") => {
+                "Documentação"
+            }
+            (false, "LICENSE" | "LICENSE.md" | "LICENSE.txt" | "COPYING") => "Licença",
+            (
+                false,
+                "tsconfig.json" | "Makefile" | "Taskfile.yml" | "vite.config.ts" | "vite.config.js"
+                | "CMakeLists.txt",
+            ) => "Configuração",
+            (
+                false,
+                "Dockerfile"
+                | "compose.yml"
+                | "compose.yaml"
+                | "docker-compose.yml"
+                | "docker-compose.yaml",
+            ) => "Docker",
+            (false, "index.html") => "Entrada HTML",
+            _ => continue,
+        };
+        evidence.push(Evidence {
+            category,
+            source: entry.name.clone(),
+            detail: "Entrada observada".into(),
+        });
+    }
+    if let Ok(workflows) = root.list(".github/workflows") {
+        for entry in workflows
+            .into_iter()
+            .filter(|entry| {
+                !entry.directory && (entry.name.ends_with(".yml") || entry.name.ends_with(".yaml"))
+            })
+            .take(40)
+        {
+            evidence.push(Evidence {
+                category: "Workflow",
+                source: format!(".github/workflows/{}", entry.name),
+                detail: "Arquivo YAML observado".into(),
+            });
+        }
+    }
     let mut technologies = Vec::new();
     for (manifest, category, name) in [
         ("package.json", "Runtime", "Node.js"),
@@ -56,6 +135,9 @@ pub fn stack(root: &Root) -> crate::Result<Stack> {
         (".c", "C"),
         (".cpp", "C++"),
         (".py", "Python"),
+        (".rs", "Rust"),
+        (".go", "Go"),
+        (".html", "HTML"),
     ] {
         if entries
             .iter()
@@ -84,6 +166,23 @@ pub fn stack(root: &Root) -> crate::Result<Stack> {
                     .any(|section| package[section].get(key).is_some())
                 {
                     technologies.push(["Framework", label]);
+                    evidence.push(Evidence {
+                        category: "Dependência declarada",
+                        source: "package.json".into(),
+                        detail: label.into(),
+                    });
+                }
+            }
+            for (key, tool, source) in [
+                ("node", "Node.js", "package.json · engines.node"),
+                ("npm", "npm", "package.json · engines.npm"),
+            ] {
+                if let Some(value) = package["engines"][key].as_str().and_then(requirement_value) {
+                    requirements.push(Requirement {
+                        tool,
+                        source,
+                        value,
+                    });
                 }
             }
             if let Some(map) = package["scripts"].as_object() {
@@ -116,11 +215,64 @@ pub fn stack(root: &Root) -> crate::Result<Stack> {
             scripts.push(command.into());
         }
     }
+    for (file, tool, prefix) in [
+        ("go.mod", "Go", "go "),
+        ("Cargo.toml", "Rust", "rust-version"),
+        ("pyproject.toml", "Python", "requires-python"),
+    ] {
+        if !has(file) {
+            continue;
+        }
+        let Ok(text) = root.preview(file) else {
+            continue;
+        };
+        let value = if file == "go.mod" {
+            text.lines()
+                .filter_map(|line| line.trim().strip_prefix(prefix))
+                .find_map(|line| {
+                    line.split_ascii_whitespace()
+                        .next()
+                        .and_then(requirement_value)
+                })
+        } else {
+            let table = if file == "Cargo.toml" {
+                "package"
+            } else {
+                "project"
+            };
+            text.parse::<toml::Table>().ok().and_then(|manifest| {
+                manifest
+                    .get(table)?
+                    .get(prefix)?
+                    .as_str()
+                    .and_then(requirement_value)
+            })
+        };
+        if let Some(value) = value {
+            requirements.push(Requirement {
+                tool,
+                source: file,
+                value,
+            });
+        }
+    }
     Ok(Stack {
+        evidence,
+        requirements,
         technologies,
         scripts,
         warnings,
     })
+}
+
+fn requirement_value(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()
+        && value.len() <= 96
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b" .<>=!~^,*|+-_".contains(&byte)))
+    .then(|| value.to_owned())
 }
 
 #[derive(Serialize)]

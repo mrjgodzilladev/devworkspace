@@ -657,3 +657,49 @@ dd {
     display:none;
   }
 }
+
+.skip-link {
+  position:fixed;
+  z-index:10;
+  inset:12px auto auto 12px;
+  transform:translateY(calc(-100% - 16px));
+}
+.skip-link:focus {
+  transform:none;
+}
+.metric strong, time {
+  font-variant-numeric:tabular-nums;
+}
+.metric:focus-visible {
+  outline-offset:3px;
+}
+.attention-chip {
+  color:var(--warm);
+  border-color:var(--warm);
+}
+.details summary {
+  cursor:pointer;
+}
+.details dd {
+  margin-inline-start:0;
+  overflow-wrap:anywhere;
+}
+.dialog-body fieldset {
+  min-inline-size:0;
+  border:1px solid var(--border);
+  border-radius:7px;
+  display:grid;
+  gap:8px;
+}
+.dialog-body fieldset input:not([type=checkbox]) {
+  min-width:0;
+  flex:1;
+}
+.sidebar nav {
+  overflow-y:auto;
+  min-height:0;
+}
+@media (hover:hover) and (prefers-reduced-motion:no-preference) {
+  .metric .arrow { transition:transform .15s ease-out; }
+  .metric:hover .arrow { transform:translate(2px,-2px); }
+}

@@ -48,6 +48,32 @@ pub struct Item {
     pub due: String,
     pub tags: String,
     pub archived: bool,
+    #[serde(default)]
+    pub planner: Plan,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plan {
+    pub category: String,
+    pub milestone: String,
+    pub in_progress: bool,
+    pub next: bool,
+    pub checklist: Vec<ChecklistEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ChecklistEntry {
+    pub label: String,
+    pub done: bool,
+}
+
+#[derive(Serialize)]
+pub struct Activity {
+    pub label: String,
+    pub time: i64,
+    pub kind: String,
+    pub project: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -55,7 +81,7 @@ pub struct Catalog {
     pub projects: Vec<Project>,
     pub items: Vec<Item>,
     pub theme: String,
-    pub activity: Vec<(String, i64)>,
+    pub activity: Vec<Activity>,
 }
 
 impl Store {
@@ -97,7 +123,7 @@ impl Store {
             "PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA busy_timeout=2000;",
         )?;
         let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version > 2 {
+        if version > 4 {
             return Err("Banco criado por uma versão mais recente".into());
         }
         if version == 0 {
@@ -125,6 +151,32 @@ impl Store {
                     "ALTER TABLE projects ADD COLUMN git_checked INTEGER;
                     ALTER TABLE projects ADD COLUMN git_changed INTEGER;
                     PRAGMA user_version=2;",
+                )?;
+            }
+            tx.commit()?;
+        }
+        if version < 3 {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let current: u32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            if current == 2 {
+                tx.execute_batch(
+                    "ALTER TABLE items ADD COLUMN planner TEXT NOT NULL DEFAULT '{}';
+                     PRAGMA user_version=3;",
+                )?;
+            }
+            tx.commit()?;
+        }
+        if version < 4 {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let current: u32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            if current == 3 {
+                tx.execute_batch(
+                    "ALTER TABLE projects ADD COLUMN grant_revision INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE projects ADD COLUMN git_fingerprint BLOB;
+                     ALTER TABLE activity ADD COLUMN kind TEXT NOT NULL DEFAULT 'action';
+                     ALTER TABLE activity ADD COLUMN project INTEGER REFERENCES projects ON DELETE CASCADE;
+                     DELETE FROM activity WHERE event='Git inspecionado';
+                     PRAGMA user_version=4;",
                 )?;
             }
             tx.commit()?;
@@ -158,7 +210,7 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let mut query = self.db.prepare("SELECT id,project,task,title,body,priority,done,due,tags,archived FROM items ORDER BY id DESC")?;
+        let mut query = self.db.prepare("SELECT id,project,task,title,body,priority,done,due,tags,archived,planner FROM items ORDER BY id DESC")?;
         let items = query
             .query_map([], |r| {
                 Ok(Item {
@@ -172,6 +224,13 @@ impl Store {
                     due: r.get(7)?,
                     tags: r.get(8)?,
                     archived: r.get(9)?,
+                    planner: serde_json::from_str(&r.get::<_, String>(10)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            10,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -180,9 +239,16 @@ impl Store {
             .query_row("SELECT theme FROM preferences WHERE id=1", [], |r| r.get(0))?;
         let mut query = self
             .db
-            .prepare("SELECT event,time FROM activity ORDER BY id DESC LIMIT 30")?;
+            .prepare("SELECT event,time,kind,project FROM activity ORDER BY id DESC LIMIT 300")?;
         let activity = query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map([], |r| {
+                Ok(Activity {
+                    label: r.get(0)?,
+                    time: r.get(1)?,
+                    kind: r.get(2)?,
+                    project: r.get(3)?,
+                })
+            })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Catalog {
             projects,
@@ -230,7 +296,7 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = if let Some(id) = id {
             if tx.execute(
-                "UPDATE projects SET path=?1,identity=?2,git_checked=NULL,git_changed=NULL WHERE id=?3",
+                "UPDATE projects SET path=?1,identity=?2,grant_revision=grant_revision+1,git_checked=NULL,git_changed=NULL,git_fingerprint=NULL WHERE id=?3",
                 params![path, identity, id],
             )? != 1
             {
@@ -248,18 +314,22 @@ impl Store {
             )?;
             tx.last_insert_rowid()
         };
-        log(&tx, "Diretório autorizado")?;
+        log(&tx, "Diretório autorizado", "action", id)?;
         tx.commit()?;
         Ok(id)
     }
 
-    pub fn root(&self, id: i64) -> Result<(Root, String)> {
-        let (path, identity): (String, String) = self
+    pub fn root(&self, id: i64) -> Result<Root> {
+        self.granted_root(id).map(|(root, _)| root)
+    }
+
+    pub fn granted_root(&self, id: i64) -> Result<(Root, i64)> {
+        let (path, identity, revision): (String, String, i64) = self
             .db
             .query_row(
-                "SELECT path,identity FROM projects WHERE id=?1 AND identity IS NOT NULL",
+                "SELECT path,identity,grant_revision FROM projects WHERE id=?1 AND identity IS NOT NULL",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
             .ok_or("Projeto sem autorização")?;
@@ -267,17 +337,55 @@ impl Store {
         if root.identity()? != identity {
             return Err("Diretório substituído. Autorize novamente".into());
         }
-        Ok((root, path))
+        Ok((root, revision))
     }
 
-    pub fn record_git(&mut self, id: i64, identity: &str, changed: Option<bool>) -> Result<()> {
-        let tx = self.db.transaction()?;
-        let updated=tx.execute("UPDATE projects SET git_checked=unixepoch(),git_changed=?3 WHERE id=?1 AND identity=?2",
-            params![id,identity,changed])?;
-        if updated != 1 {
-            return Err("Autorização alterada durante a inspeção".into());
+    pub fn record_git(
+        &mut self,
+        id: i64,
+        revision: i64,
+        report: Option<&crate::git::GitRefs>,
+    ) -> Result<()> {
+        use sha1::{Digest, Sha1};
+        let changed = report.and_then(|report| report.status.summary());
+        let fingerprint = report
+            .map(|report| {
+                serde_json::to_vec(&(
+                    &report.head,
+                    &report.branch,
+                    &report.status,
+                    report.refs_limited,
+                ))
+                .map(|bytes| Sha1::digest(bytes).to_vec())
+            })
+            .transpose()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let previous: Option<Vec<u8>> = tx.query_row(
+            "SELECT git_fingerprint FROM projects WHERE id=?1 AND grant_revision=?2 AND identity IS NOT NULL",
+            params![id,revision], |row| row.get(0),
+        ).optional()?.ok_or("Autorização alterada durante a inspeção")?;
+        tx.execute(
+            "UPDATE projects SET git_checked=CASE WHEN ?2 THEN unixepoch() END,git_changed=?3,git_fingerprint=?4 WHERE id=?1",
+            params![
+                id,
+                report.is_some(),
+                changed,
+                fingerprint
+            ],
+        )?;
+        if previous != fingerprint
+            && report.is_some()
+            && (previous.is_some() || changed != Some(false))
+        {
+            let label = match changed {
+                Some(true) => "Alterações Git observadas",
+                Some(false) => "Inspeção Git sem alterações no escopo consultado",
+                None => "Inspeção Git parcial observada",
+            };
+            log(&tx, label, "observation", id)?;
         }
-        log(&tx, "Git inspecionado")?;
         tx.commit()?;
         Ok(())
     }
@@ -303,11 +411,34 @@ impl Store {
         Ok(())
     }
 
-    pub fn revoke(&self, id: i64) -> Result<()> {
-        self.change(
-            "UPDATE projects SET identity=NULL,git_checked=NULL,git_changed=NULL WHERE id=?1",
+    pub fn revoke(&mut self, id: i64) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE projects SET identity=NULL,grant_revision=grant_revision+1,git_checked=NULL,
+             git_changed=NULL,git_fingerprint=NULL WHERE id=?1 AND identity IS NOT NULL",
             [id],
-        )
+        )?;
+        if updated != 0 {
+            log(&tx, "Autorização revogada", "action", id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_history(&mut self) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM activity", [])?;
+        tx.execute(
+            "UPDATE projects SET accessed=NULL,git_checked=NULL,git_changed=NULL,git_fingerprint=NULL,
+             grant_revision=grant_revision+1",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn remove(&self, id: i64) -> Result<()> {
@@ -321,21 +452,48 @@ impl Store {
         self.change("UPDATE preferences SET theme=?1 WHERE id=1", [theme])
     }
 
-    pub fn save(&self, item: Item) -> Result<()> {
+    pub fn save(&mut self, mut item: Item) -> Result<()> {
         valid(&item.title, 255, true)?;
         valid(&item.body, 8192, false)?;
         valid(&item.tags, 256, false)?;
         valid(&item.due, 10, false)?;
+        valid(&item.planner.category, 80, false)?;
+        valid(&item.planner.milestone, 80, false)?;
         if item.priority > 2 || (!item.due.is_empty() && !valid_date(&item.due)) {
             return Err("Prioridade ou data inválida".into());
         }
-        if let Some(id) = item.id {
-            self.change("UPDATE items SET task=?2,title=?3,body=?4,priority=?5,done=?6,due=?7,tags=?8,archived=?9 WHERE project=?1 AND id=?10",
-                params![item.project,item.task,item.title,item.body,item.priority,item.done,item.due,item.tags,item.archived,id])
+        if item.planner.checklist.len() > 20 {
+            return Err("O checklist comporta até 20 itens".into());
+        }
+        for entry in &item.planner.checklist {
+            valid(&entry.label, 200, true)?;
+        }
+        if !item.task || item.archived || item.done {
+            item.planner.next = false;
+            item.planner.in_progress = false;
+        }
+        let next = item.planner.next;
+        let planner = serde_json::to_string(&item.planner)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if next {
+            tx.execute(
+                "UPDATE items SET planner=json_set(planner,'$.next',json('false'))
+                 WHERE project=?1 AND json_extract(planner,'$.next')=1",
+                [item.project],
+            )?;
+        }
+        let written = if let Some(id) = item.id {
+            tx.execute(
+                "UPDATE items SET task=?2,title=?3,body=?4,priority=?5,done=?6,due=?7,tags=?8,archived=?9,planner=?10
+                 WHERE project=?1 AND id=?11",
+                params![item.project,item.task,item.title,item.body,item.priority,item.done,item.due,item.tags,item.archived,planner,id],
+            )?
         } else {
-            self.change(
-                "INSERT INTO items(project,task,title,body,priority,done,due,tags,archived)
-                SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9 WHERE (SELECT count(*) FROM items)<1000",
+            tx.execute(
+                "INSERT INTO items(project,task,title,body,priority,done,due,tags,archived,planner)
+                 SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10 WHERE (SELECT count(*) FROM items)<1000",
                 params![
                     item.project,
                     item.task,
@@ -345,10 +503,16 @@ impl Store {
                     item.done,
                     item.due,
                     item.tags,
-                    item.archived
+                    item.archived,
+                    planner
                 ],
-            )
+            )?
+        };
+        if written != 1 {
+            return Err("Registro inexistente ou limite de itens atingido".into());
         }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn backup(&self) -> Result<()> {
@@ -418,10 +582,13 @@ fn valid(text: &str, max: usize, required: bool) -> Result<()> {
     Ok(())
 }
 
-fn log(tx: &Connection, event: &str) -> Result<()> {
-    tx.execute("INSERT INTO activity(event) VALUES(?1)", [event])?;
+fn log(tx: &Connection, event: &str, kind: &str, project: i64) -> Result<()> {
     tx.execute(
-        "DELETE FROM activity WHERE id <= (SELECT max(id)-300 FROM activity)",
+        "INSERT INTO activity(event,kind,project) VALUES(?1,?2,?3)",
+        params![event, kind, project],
+    )?;
+    tx.execute(
+        "DELETE FROM activity WHERE id <= (SELECT id FROM activity ORDER BY id DESC LIMIT 1 OFFSET 300)",
         [],
     )?;
     Ok(())

@@ -276,7 +276,7 @@ pub(crate) fn textual(path: &str) -> bool {
         .to_ascii_lowercase();
     matches!(
         name,
-        "README" | "LICENSE" | "Makefile" | "Dockerfile" | ".gitignore"
+        "README" | "LICENSE" | "Makefile" | "Dockerfile" | ".gitignore" | "go.mod"
     ) || [
         "md", "txt", "rs", "ts", "js", "tsx", "jsx", "svelte", "vue", "css", "html", "toml",
         "json", "yaml", "yml", "py", "go", "java", "c", "h", "cpp", "php", "rb", "xml",

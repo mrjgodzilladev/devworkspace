@@ -40,7 +40,26 @@ Instale `tauri-driver` em uma área de ferramentas, mantenha `WebKitWebDriver` n
 ```sh
 cargo install tauri-driver --version 2.2.0 --locked
 xvfb-run -a -s '-screen 0 2048x1280x24' dbus-run-session -- \
-  python3 scripts/desktop_smoke.py src-tauri/target/release/devworkspace --screenshots docs/screenshots
+  python3 scripts/desktop_smoke.py src-tauri/target/release/devworkspace --screenshots docs/screenshots/v2
 ```
 
 O script cria projetos, configurações GTK e dados XDG fictícios em um diretório temporário. Ele pressupõe que as portas locais 4444 e 4445 estejam livres.
+
+
+Para reproduzir as verificações da V2 com ferramentas do sistema já disponíveis:
+
+```sh
+npm run check
+npm test
+npm run build
+CHROMIUM_PATH=/usr/bin/chromium npm run e2e
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+cargo audit --file src-tauri/Cargo.lock
+npm audit --audit-level=high
+npm run tauri build -- --no-bundle -- --locked
+XDG_CACHE_HOME=/tmp/devworkspace-bundle-cache npm run tauri bundle -- --bundles deb
+```
+
+Consulte [validação da V2](validation-v2.md) para distinguir o ELF testado no CachyOS, a inspeção do pacote e os formatos pendentes.

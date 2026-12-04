@@ -36,6 +36,7 @@ fn catalog_identity_authorization_and_persistence() {
             body: "Texto".into(),
             priority: 2,
             done: false,
+            planner: Default::default(),
             due: "2026-12-03".into(),
             tags: "mvp".into(),
             archived: false,
@@ -269,7 +270,20 @@ fn migrates_catalog_version_one_and_preserves_corrupt_bytes() {
     database
         .execute_batch(
             "ALTER TABLE projects DROP COLUMN git_checked;
-        ALTER TABLE projects DROP COLUMN git_changed; PRAGMA user_version=1;",
+        ALTER TABLE projects DROP COLUMN git_changed;
+        ALTER TABLE items DROP COLUMN planner;
+        ALTER TABLE projects DROP COLUMN grant_revision;
+        ALTER TABLE projects DROP COLUMN git_fingerprint;
+        ALTER TABLE activity DROP COLUMN kind;
+        ALTER TABLE activity DROP COLUMN project;
+        PRAGMA user_version=1;",
+        )
+        .unwrap();
+    database
+        .execute(
+            "INSERT INTO items(project,task,title,body,priority,done,due,tags,archived)
+         VALUES (?1,1,'Tarefa antiga','Preservar',1,0,'','legado',0)",
+            [id],
         )
         .unwrap();
     drop(database);
@@ -277,10 +291,230 @@ fn migrates_catalog_version_one_and_preserves_corrupt_bytes() {
     let store = Store::open(&directory).unwrap();
     assert_eq!(store.catalog().unwrap().projects[0].id, id);
     assert!(store.catalog().unwrap().projects[0].git_checked.is_none());
+    let catalog = store.catalog().unwrap();
+    assert_eq!(catalog.items[0].title, "Tarefa antiga");
+    assert!(catalog.items[0].planner.checklist.is_empty());
     drop(store);
 
     let corrupted = b"not a database";
     fs::write(&path, corrupted).unwrap();
     assert!(Store::open(&directory).is_err());
     assert_eq!(fs::read(&path).unwrap(), corrupted);
+}
+
+#[test]
+fn authorization_returns_a_directory_handle_and_revocation_blocks_new_reads() {
+    let temp = tempdir().unwrap();
+    let project = temp.path().join("fixture");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("README.md"), "Authorized fixture").unwrap();
+    let mut store = Store::open(&temp.path().join("data")).unwrap();
+    let id = store.register(&project, None).unwrap();
+
+    let root: Root = store.root(id).unwrap();
+    let original_identity = root.identity().unwrap();
+    fs::rename(&project, temp.path().join("renamed")).unwrap();
+    assert_eq!(root.identity().unwrap(), original_identity);
+    assert_eq!(root.preview("README.md").unwrap(), "Authorized fixture");
+    assert!(store.root(id).is_err());
+
+    fs::rename(temp.path().join("renamed"), &project).unwrap();
+    assert!(store.root(id).is_ok());
+    store.revoke(id).unwrap();
+    assert!(store.root(id).is_err());
+}
+
+#[test]
+fn desktop_does_not_expose_external_project_launch() {
+    let capability: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
+    assert!(
+        !capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|permission| permission == "allow-open-external")
+    );
+    assert!(!include_str!("../build.rs").contains("\"open_external\""));
+    assert!(!include_str!("../src/main.rs").contains("open_external"));
+}
+
+#[test]
+fn project_intelligence_reports_fixture_evidence_and_declared_requirements() {
+    let temp = tempdir().unwrap();
+    for (project, manifest, body, tool, version) in [
+        (
+            "atlas",
+            "package.json",
+            r#"{"engines":{"node":"24.0.0"}}"#,
+            "Node.js",
+            "24.0.0",
+        ),
+        (
+            "caderno",
+            "pyproject.toml",
+            "[project]\nrequires-python = '>=3.12'",
+            "Python",
+            ">=3.12",
+        ),
+        (
+            "quartzo",
+            "Cargo.toml",
+            "[package]\nrust-version = '1.85'",
+            "Rust",
+            "1.85",
+        ),
+        (
+            "mare",
+            "go.mod",
+            "module example.invalid/mare\ngo 1.24",
+            "Go",
+            "1.24",
+        ),
+        ("farol", "index.html", "<title>Farol</title>", "", ""),
+    ] {
+        let project = temp.path().join(project);
+        fs::create_dir_all(project.join(".github/workflows")).unwrap();
+        fs::write(project.join(manifest), body).unwrap();
+        fs::write(project.join(".github/workflows/ci.yml"), "name: fixture").unwrap();
+        symlink(project.join(manifest), project.join("README.md")).unwrap();
+        let report = inspection::stack(&Root::open(&project).unwrap()).unwrap();
+        assert!(report.evidence.iter().any(|item| item.source == manifest));
+        assert!(
+            report
+                .evidence
+                .iter()
+                .any(|item| item.source == ".github/workflows/ci.yml")
+        );
+        assert!(
+            !report
+                .evidence
+                .iter()
+                .any(|item| item.source == "README.md")
+        );
+        if tool.is_empty() {
+            assert!(report.requirements.is_empty());
+        } else {
+            assert_eq!(report.requirements.len(), 1);
+            assert_eq!(report.requirements[0].tool, tool);
+            assert_eq!(report.requirements[0].value, version);
+        }
+    }
+}
+
+#[test]
+fn git_reads_remote_refs_locally_with_loose_refs_taking_precedence() {
+    let temp = tempdir().unwrap();
+    let git = temp.path().join(".git");
+    fs::create_dir_all(git.join("refs/remotes/origin")).unwrap();
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let old = "0".repeat(40);
+    let new = "1".repeat(40);
+    fs::write(
+        git.join("packed-refs"),
+        format!("{old} refs/heads/main\n{old} refs/remotes/origin/main\n{old} refs/remotes/origin/docs\n"),
+    ).unwrap();
+    fs::write(git.join("refs/remotes/origin/main"), &new).unwrap();
+    let root = Root::open(temp.path()).unwrap();
+    let report = root.git().unwrap().unwrap();
+    assert_eq!(report.head.as_deref(), Some(old.as_str()));
+    assert_eq!(
+        report.remote_refs,
+        [("origin/docs".into(), old), ("origin/main".into(), new)]
+    );
+    fs::write(git.join("HEAD"), "ref: refs/heads/unresolved\n").unwrap();
+    fs::write(git.join("packed-refs"), vec![b'x'; 257 * 1024]).unwrap();
+    assert!(root.git().is_err());
+}
+
+#[test]
+fn planner_next_step_and_failed_update_are_transactional() {
+    let temp = tempdir().unwrap();
+    let project = temp.path().join("fixture");
+    let data = temp.path().join("data");
+    fs::create_dir(&project).unwrap();
+    let mut store = Store::open(&data).unwrap();
+    let project = store.register(&project, None).unwrap();
+    let task = |title: &str, id| Item {
+        id,
+        project,
+        task: true,
+        title: title.into(),
+        body: String::new(),
+        priority: 2,
+        done: false,
+        due: String::new(),
+        tags: String::new(),
+        archived: false,
+        planner: devworkspace::storage::Plan {
+            category: "Release".into(),
+            milestone: "2.0".into(),
+            next: true,
+            checklist: vec![devworkspace::storage::ChecklistEntry {
+                label: "Revisar documentação".into(),
+                done: true,
+            }],
+            ..Default::default()
+        },
+    };
+    store.save(task("Primeiro", None)).unwrap();
+    assert!(store.save(task("Não existe", Some(-1))).is_err());
+    assert!(store.catalog().unwrap().items[0].planner.next);
+    store.save(task("Segundo", None)).unwrap();
+    drop(store);
+
+    let mut store = Store::open(&data).unwrap();
+    let items = store.catalog().unwrap().items;
+    assert!(items[0].planner.next);
+    assert!(!items[1].planner.next);
+    assert!(items[0].planner.checklist[0].done);
+    let mut archived = task("Segundo", items[0].id);
+    archived.archived = true;
+    store.save(archived).unwrap();
+    assert!(!store.catalog().unwrap().items[0].planner.next);
+}
+
+#[test]
+fn timeline_deduplicates_observations_bounds_retention_and_invalidates_old_grants() {
+    let temp = tempdir().unwrap();
+    let project = temp.path().join("fixture");
+    let git = project.join(".git");
+    fs::create_dir_all(&git).unwrap();
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let mut store = Store::open(&temp.path().join("data")).unwrap();
+    let id = store.register(&project, None).unwrap();
+    let (root, revision) = store.granted_root(id).unwrap();
+    let clean = root.git().unwrap().unwrap();
+    store.record_git(id, revision, Some(&clean)).unwrap();
+    assert_eq!(store.catalog().unwrap().activity.len(), 1);
+    fs::write(project.join("one.txt"), "fixture").unwrap();
+    let dirty = root.git().unwrap().unwrap();
+    for _ in 0..6 {
+        store.record_git(id, revision, Some(&dirty)).unwrap();
+    }
+    let activity = store.catalog().unwrap().activity;
+    assert_eq!(activity.len(), 2);
+    assert_eq!(activity[0].kind, "observation");
+    assert_eq!(activity[0].project, Some(id));
+
+    store.revoke(id).unwrap();
+    store.revoke(id).unwrap();
+    assert_eq!(store.catalog().unwrap().activity.len(), 3);
+    store.register(&project, Some(id)).unwrap();
+    assert!(store.record_git(id, revision, Some(&dirty)).is_err());
+    let (_, renewed) = store.granted_root(id).unwrap();
+    for _ in 0..301 {
+        store.register(&project, Some(id)).unwrap();
+    }
+    assert_eq!(store.catalog().unwrap().activity.len(), 300);
+    assert!(store.record_git(id, renewed, Some(&dirty)).is_err());
+
+    let (_, before_clear) = store.granted_root(id).unwrap();
+    store.clear_history().unwrap();
+    assert!(store.catalog().unwrap().activity.is_empty());
+    assert!(store.record_git(id, before_clear, Some(&dirty)).is_err());
+    assert!(store.root(id).is_ok());
+    store.revoke(id).unwrap();
+    store.remove(id).unwrap();
+    assert!(store.catalog().unwrap().activity.is_empty());
 }

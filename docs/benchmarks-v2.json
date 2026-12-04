@@ -1,0 +1,152 @@
+{
+  "v1": {
+    "samples": [
+      {
+        "visible_ms": 284.7,
+        "rust_rss_kib": 188732,
+        "aggregate_pss_kib": 360473,
+        "processes": [
+          {
+            "name": "devworkspace-li",
+            "rss_kib": 188732,
+            "pss_kib": 89058
+          },
+          {
+            "name": "WebKitNetworkPr",
+            "rss_kib": 64476,
+            "pss_kib": 31770
+          },
+          {
+            "name": "WebKitWebProces",
+            "rss_kib": 338332,
+            "pss_kib": 239645
+          }
+        ]
+      },
+      {
+        "visible_ms": 70.7,
+        "rust_rss_kib": 189704,
+        "aggregate_pss_kib": 360073,
+        "processes": [
+          {
+            "name": "devworkspace-li",
+            "rss_kib": 189704,
+            "pss_kib": 89783
+          },
+          {
+            "name": "WebKitNetworkPr",
+            "rss_kib": 66464,
+            "pss_kib": 33816
+          },
+          {
+            "name": "WebKitWebProces",
+            "rss_kib": 335012,
+            "pss_kib": 236474
+          }
+        ]
+      },
+      {
+        "visible_ms": 70.8,
+        "rust_rss_kib": 189352,
+        "aggregate_pss_kib": 357868,
+        "processes": [
+          {
+            "name": "devworkspace-li",
+            "rss_kib": 189352,
+            "pss_kib": 89332
+          },
+          {
+            "name": "WebKitNetworkPr",
+            "rss_kib": 64668,
+            "pss_kib": 31845
+          },
+          {
+            "name": "WebKitWebProces",
+            "rss_kib": 335280,
+            "pss_kib": 236691
+          }
+        ]
+      }
+    ],
+    "medians": {
+      "visible_ms": 70.8,
+      "rust_rss_kib": 189352,
+      "aggregate_pss_kib": 360073
+    }
+  },
+  "v2": {
+    "samples": [
+      {
+        "visible_ms": 70.4,
+        "rust_rss_kib": 188408,
+        "aggregate_pss_kib": 368923,
+        "processes": [
+          {
+            "name": "devworkspace",
+            "rss_kib": 188408,
+            "pss_kib": 88934
+          },
+          {
+            "name": "WebKitNetworkPr",
+            "rss_kib": 64560,
+            "pss_kib": 31744
+          },
+          {
+            "name": "WebKitWebProces",
+            "rss_kib": 347304,
+            "pss_kib": 248245
+          }
+        ]
+      },
+      {
+        "visible_ms": 70.5,
+        "rust_rss_kib": 188476,
+        "aggregate_pss_kib": 368778,
+        "processes": [
+          {
+            "name": "devworkspace",
+            "rss_kib": 188476,
+            "pss_kib": 88821
+          },
+          {
+            "name": "WebKitNetworkPr",
+            "rss_kib": 64572,
+            "pss_kib": 31816
+          },
+          {
+            "name": "WebKitWebProces",
+            "rss_kib": 347208,
+            "pss_kib": 248141
+          }
+        ]
+      },
+      {
+        "visible_ms": 71.0,
+        "rust_rss_kib": 188420,
+        "aggregate_pss_kib": 373382,
+        "processes": [
+          {
+            "name": "devworkspace",
+            "rss_kib": 188420,
+            "pss_kib": 88620
+          },
+          {
+            "name": "WebKitNetworkPr",
+            "rss_kib": 64480,
+            "pss_kib": 31774
+          },
+          {
+            "name": "WebKitWebProces",
+            "rss_kib": 352056,
+            "pss_kib": 252988
+          }
+        ]
+      }
+    ],
+    "medians": {
+      "visible_ms": 70.5,
+      "rust_rss_kib": 188420,
+      "aggregate_pss_kib": 368923
+    }
+  }
+}

@@ -148,6 +148,7 @@ pub(crate) fn inspect(root: &Root, head: Option<&str>) -> Status {
             .limits
             .push("Enumeração de arquivos não rastreados parcial ou indisponível.");
     }
+    status.changes.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     status
 }
 

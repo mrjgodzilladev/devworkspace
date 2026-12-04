@@ -15,12 +15,12 @@ fn main() {
             "entries",
             "preview",
             "tools",
-            "open_external",
             "discover",
             "import",
             "search_files",
             "availability",
             "cancel",
+            "clear_history",
         ]),
     ))
     .expect("Tauri configuration");

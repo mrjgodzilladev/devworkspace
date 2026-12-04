@@ -35,7 +35,7 @@ def until(condition, seconds=12):
 
 
 def fixture(project):
-    (project / "package.json").write_text('{"dependencies":{"svelte":"5"}}')
+    (project / "package.json").write_text('{"dependencies":{"svelte":"5"},"engines":{"node":"24.0.0"}}')
     (project / "README.md").write_text("# Observatório fictício\n")
     (project / ".env").write_text("PLACEHOLDER=true\n")
     git = project / ".git"
@@ -97,9 +97,10 @@ def choose_folder(bookmark):
 
 
 def exercise(session, project, screenshots, started, executable):
-    until(lambda: session.script("return document.querySelector('h1')?.textContent === 'Visão geral'"))
+    until(lambda: session.script("return document.querySelector('h1')?.textContent === 'Mission Control'"))
     until(lambda: session.script("return document.querySelector('main')?.getAttribute('aria-busy') === 'false'"))
     print(f"Janela real pronta em {time.monotonic()-started:.3f} s via WebDriver", flush=True)
+    sample_processes(executable, "catálogo vazio")
     # Native folder dialogs live outside the WebView. xdotool drives only this fixture.
     session.click("Projeto")
     choose_folder(1)
@@ -110,16 +111,24 @@ def exercise(session, project, screenshots, started, executable):
         if os.environ.get("DEVWORKSPACE_SMOKE_DEBUG") and shutil.which("import"):
             subprocess.run(["import", "-window", "root", "/tmp/devworkspace-picker.png"], check=False)
         raise
-    fixture(project)
     print("Seletor nativo e cadastro concluídos", flush=True)
     project_id = session.ipc("catalog")["projects"][0]["id"]
     assert ["Framework", "Svelte"] in session.ipc("stack", id=project_id)["technologies"]
+    assert session.ipc("stack", id=project_id)["requirements"][0]["value"] == "24.0.0"
+    sample_processes(executable, "um projeto")
     elapsed = []
     for _ in range(8):
         start = time.perf_counter()
         assert session.ipc("git", id=project_id)["branch"] == "main"
         elapsed.append((time.perf_counter()-start)*1000)
     print(f"Git via IPC, mediana de 8 consultas: {statistics.median(elapsed):.1f} ms", flush=True)
+    observations = lambda: [row for row in session.ipc("catalog")["activity"] if row["kind"] == "observation"]
+    count = len(observations())
+    (project / "nova-alteracao.txt").write_text("alteracao ficticia")
+    session.ipc("git", id=project_id)
+    assert len(observations()) == count + 1
+    session.ipc("git", id=project_id)
+    assert len(observations()) == count + 1
     names = {e["name"] for e in session.ipc("entries", id=project_id, path=".")}
     assert "README.md" in names and ".env" not in names
     assert session.ipc("preview", id=project_id, path="README.md").startswith("# Observatório")
@@ -138,10 +147,10 @@ def exercise(session, project, screenshots, started, executable):
         return true
     """))
     until(lambda: session.script("return document.querySelector('main pre')?.textContent.includes('Observatório fictício')"))
-    session.click("Git Inspector")
+    session.click("Git Observatory")
     until(lambda: session.script("return [...document.querySelectorAll('main h2')].some(heading => heading.textContent === 'main')"))
     assert any(tool["name"] == "Git" and tool["path"] for tool in session.ipc("tools"))
-    session.click("Notas e tarefas")
+    session.click("Development Planner")
     for button, title in [("Nova nota", "Nota fictícia"), ("Nova tarefa", "Tarefa fictícia")]:
         session.click(button)
         session.script("""
@@ -149,6 +158,12 @@ def exercise(session, project, screenshots, started, executable):
             input.value = arguments[0]
             input.dispatchEvent(new Event('input', {bubbles:true}))
         """, title)
+        if button == "Nova tarefa":
+            session.script("""
+                [...document.querySelectorAll('dialog label')].find(
+                    label => label.textContent.includes('Próximo passo deste projeto')
+                ).querySelector('input').click()
+            """)
         session.click("Salvar")
         until(lambda: session.script("return !document.querySelector('dialog').open"))
         assert session.script("return document.querySelector('main').textContent.includes(arguments[0])", title)
@@ -169,15 +184,29 @@ def exercise(session, project, screenshots, started, executable):
     choose_folder(2)
     until(lambda: session.script("return document.querySelector('dialog')?.open"))
     print(f"Prévia de descoberta com interação GTK: {(time.perf_counter()-start)*1000:.1f} ms", flush=True)
-    assert session.script("return document.querySelectorAll('dialog input[type=checkbox]').length") == 2
-    session.script("document.querySelector('dialog input[type=checkbox]').click()")
+    assert session.script("return document.querySelectorAll('dialog input[type=checkbox]').length") == 4
+    session.script("document.querySelectorAll('dialog input[type=checkbox]').forEach(input=>input.click())")
     session.click("Autorizar e importar")
-    until(lambda: len(session.ipc("catalog")["projects"]) == 2)
+    until(lambda: len(session.ipc("catalog")["projects"]) == 5)
+    expected = {"atlas": "Python", "quartzo": "Rust", "mare": "Go", "farol": "HTML"}
+    projects = session.ipc("catalog")["projects"]
+    for item in projects:
+        if item["name"] in expected:
+            stack = session.ipc("stack", id=item["id"])
+            assert any(technology == expected[item["name"]] for _, technology in stack["technologies"]), stack
+    sample_processes(executable, "cinco projetos antes da série")
+    stack_times = []
+    for _ in range(12):
+        for item in projects:
+            started_scan = time.perf_counter()
+            session.ipc("stack", id=item["id"])
+            stack_times.append((time.perf_counter()-started_scan)*1000)
+    print(f"Stack via IPC, mediana de 60 consultas: {statistics.median(stack_times):.1f} ms", flush=True)
     session.click("Toolchains")
     until(lambda: session.script("return document.querySelector('main')?.getAttribute('aria-busy') === 'false'"))
-    session.click("Visão geral")
+    session.click("Mission Control")
     until(lambda: session.script("return document.querySelector('main')?.getAttribute('aria-busy') === 'false'"))
-    sample_processes(executable)
+    sample_processes(executable, "cinco projetos após 60 inspeções")
     if screenshots:
         import base64
         screenshots.mkdir(parents=True, exist_ok=True)
@@ -228,14 +257,14 @@ def process_totals(executable):
     return details
 
 
-def sample_processes(executable):
+def sample_processes(executable, label):
     before = process_totals(executable)
     started = time.monotonic()
     time.sleep(2)
     after = process_totals(executable)
     elapsed = time.monotonic() - started
     initial = {pid:ticks for pid, _, ticks, _, _ in before}
-    print("Processos em repouso (RSS/PSS KiB, CPU % de um núcleo):", flush=True)
+    print(f"Processos em repouso, {label} (RSS/PSS KiB, CPU % de um núcleo):", flush=True)
     for pid, name, ticks, rss, pss in after:
         cpu = 100 * (ticks - initial.get(pid,ticks)) / os.sysconf("SC_CLK_TCK") / elapsed
         print(f"  {name}: {rss}/{pss} KiB; {cpu:.2f}%", flush=True)
@@ -255,15 +284,21 @@ def main():
         base = Path(temporary)
         project = base / "observatorio"
         project.mkdir()
+        fixture(project)
         (base / "outside.txt").write_text("fixture externa")
         config = base / "config"
         gtk = config / "gtk-3.0"
         gtk.mkdir(parents=True)
         imports = base / "candidatos"
-        for name in ("atlas", "quartzo"):
+        for name, marker, body in [
+            ("atlas", "pyproject.toml", "[project]\nrequires-python = '>=3.12'"),
+            ("quartzo", "Cargo.toml", "[package]\nrust-version = '1.85'"),
+            ("mare", "go.mod", "module example.invalid/mare\ngo 1.24"),
+            ("farol", "index.html", "<title>Farol</title>"),
+        ]:
             candidate = imports / name
             candidate.mkdir(parents=True)
-            (candidate / "Cargo.toml").write_text("[package]\n")
+            (candidate / marker).write_text(body)
         (gtk / "bookmarks").write_text(project.as_uri()+" Fixture DevWorkspace\n" +
                                        imports.as_uri()+" Candidatos DevWorkspace\n")
         env = os.environ | {"XDG_CONFIG_HOME": str(config), "XDG_DATA_HOME": str(base / "data"),
@@ -290,7 +325,25 @@ def main():
                     assert catalog["theme"] == "dark"
                     assert {item["title"] for item in catalog["items"]} == {"Nota fictícia", "Tarefa fictícia"}
                     assert any(project["name"] == "observatorio" for project in catalog["projects"])
-                    assert len(catalog["projects"]) == 2
+                    assert len(catalog["projects"]) == 5
+                    task = next(item for item in catalog["items"] if item["task"])
+                    assert task["planner"]["next"]
+                    project_id = task["project"]
+                    for command in ("open_external",):
+                        try:
+                            session.ipc(command, id=project_id, action="files")
+                        except RuntimeError as error:
+                            assert any(word in str(error).lower() for word in ("not found", "not allowed")), str(error)
+                        else:
+                            raise AssertionError("Comando de abertura externa disponível")
+                    session.ipc("revoke", id=project_id)
+                    assert not next(p for p in session.ipc("catalog")["projects"] if p["id"] == project_id)["authorized"]
+                    try:
+                        session.ipc("preview", id=project_id, path="README.md")
+                    except RuntimeError as error:
+                        assert "sem autorização" in str(error), str(error)
+                    else:
+                        raise AssertionError("Prévia disponível após revogação")
                 finally:
                     session.close()
                 print("Persistência verificada em uma segunda sessão.")

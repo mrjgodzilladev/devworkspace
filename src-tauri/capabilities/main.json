@@ -18,11 +18,11 @@
     "allow-entries",
     "allow-preview",
     "allow-tools",
-    "allow-open-external",
     "allow-discover",
     "allow-import",
     "allow-search-files",
     "allow-availability",
-    "allow-cancel"
+    "allow-cancel",
+    "allow-clear-history"
   ]
 }

@@ -14,7 +14,7 @@ A inspeção usa um leitor delimitado para HEAD, referências locais e commits e
 
 ## Processos
 
-O backend usa programas predefinidos em `/usr/bin`. A detecção de versões limpa o ambiente, usa diretório neutro, encerra processos auxiliares pelo prazo e não consulta configurações de shell. Ações de interface são encaminhadas separadamente ao Dolphin, VSCode e Konsole após validar o projeto. A configuração padrão do editor é preservada. Abrir um caminho delega ao aplicativo externo a resolução do nome e suas próprias políticas, inclusive Workspace Trust. O comando Codex é oferecido para cópia.
+O backend usa programas predefinidos em `/usr/bin`. A detecção de versões limpa o ambiente, usa diretório neutro, encerra processos auxiliares pelo prazo e não consulta configurações de shell. A abertura automática de projetos em Dolphin, VSCode e Konsole foi retirada do IPC. A interface oferece cópia manual do caminho cadastrado e do comando Codex. Esses textos são referências para revisão pelo usuário. A aplicação externa resolve o caminho no momento em que o usuário o utiliza. Consulte o [relatório DW-01](dw-01.md).
 
 ## Inventário IPC
 
@@ -26,9 +26,19 @@ A capability `main` enumera as permissões de cada comando personalizado. O plug
 | `register`, `discover`, `import` | Seletor nativo, candidatos temporários e limites de importação |
 | `edit`, `revoke`, `remove`, `save_item` | Registros identificados com validação e consultas parametrizadas |
 | `availability`, `stack`, `git`, `entries`, `search_files`, `preview` | Diretórios individualmente autorizados e operações restritas |
+| `clear_history` | Apaga histórico ativo, últimas observações e datas de inspeção |
 | `cancel` | Cancelamento cooperativo de busca, descoberta e disponibilidade |
-| `tools`, `open_external` | Verificações e ações com executáveis e argumentos predefinidos |
+| `tools` | Consulta de versões com executáveis e argumentos predefinidos |
 
 ## Dados privados
 
 SQLite usa diretório 0700, arquivo 0600, migração transacional, foreign keys e secure delete. O backup é criado em arquivo privado temporário e renomeado após sincronização. A remoção de projetos elimina seus registros e notas associadas do banco ativo. Backups existentes preservam o estado que tinham ao ser criados. Secure delete do SQLite não equivale a apagar dados de snapshots, backups ou mídias que mantenham cópias anteriores.
+
+
+## Histórico, concorrência e retenção na V2
+
+O esquema SQLite 4 registra ações de autorização e observações Git em categorias distintas. O histórico guarda até 300 eventos. A impressão digital de deduplicação usa identificadores e estados já processados pelo leitor Git. O banco guarda a impressão digital e estados resumidos, sem guardar a lista de caminhos observados ou conteúdos dos arquivos. Repetir uma inspeção com a mesma representação atualiza a data da consulta. Modificações adicionais que mantenham a mesma classificação visível podem produzir a mesma representação.
+
+A revisão da concessão muda ao autorizar, revogar ou limpar o histórico. Uma revisão antiga impede que a consulta Git publique o resultado após essas operações. O backend serializa as inspeções Git para manter a ordem das observações. As demais leituras já iniciadas conservam o descritor original e estão sujeitas aos limites de leitura. Limpar o histórico é uma transação separada que conserva catálogo, autorizações e planejamento. A remoção de um projeto apaga suas atividades vinculadas no banco ativo. Registros legados sem vínculo podem ser apagados pela limpeza geral.
+
+A auditoria de entrega e seus limites estão em [Validação V2](validation-v2.md).

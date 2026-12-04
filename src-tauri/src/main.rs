@@ -19,7 +19,7 @@ struct App {
     jobs: Arc<AtomicUsize>,
     generation: Arc<AtomicUsize>,
     picker: Arc<AtomicUsize>,
-    external: Arc<AtomicUsize>,
+    git_job: Arc<AtomicUsize>,
 }
 
 struct Slot(Arc<AtomicUsize>);
@@ -133,7 +133,7 @@ async fn backup(state: State<'_, App>) -> Response<()> {
 #[tauri::command]
 async fn stack(state: State<'_, App>, id: i64) -> Response<Stack> {
     job(&state, move |s| {
-        let (root, _) = with_store(&s, |s| {
+        let root = with_store(&s, |s| {
             let root = s.root(id)?;
             s.touch(id)?;
             Ok(root)
@@ -144,17 +144,24 @@ async fn stack(state: State<'_, App>, id: i64) -> Response<Stack> {
 }
 #[tauri::command]
 async fn git(state: State<'_, App>, id: i64) -> Response<Option<GitRefs>> {
+    state
+        .git_job
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| "Já existe uma inspeção Git em andamento")?;
+    let slot = Slot(state.git_job.clone());
     job(&state, move |s| {
-        let (root, _) = with_store(&s, |s| s.root(id))?;
-        let identity = root.identity().map_err(err)?;
+        let _slot = slot;
+        let (root, revision) = with_store(&s, |s| s.granted_root(id))?;
         let report = root.git().map_err(err)?;
-        let changed = report
-            .as_ref()
-            .map_or(Some(false), |report| report.status.summary());
-        with_store(&s, |s| s.record_git(id, &identity, changed))?;
+        with_store(&s, |s| s.record_git(id, revision, report.as_ref()))?;
         Ok(report)
     })
     .await
+}
+
+#[tauri::command]
+async fn clear_history(state: State<'_, App>) -> Response<()> {
+    job(&state, |s| with_store(&s, Store::clear_history)).await
 }
 #[tauri::command]
 async fn entries(
@@ -164,7 +171,7 @@ async fn entries(
     offset: Option<usize>,
 ) -> Response<Vec<Entry>> {
     job(&state, move |s| {
-        let (root, _) = with_store(&s, |s| s.root(id))?;
+        let root = with_store(&s, |s| s.root(id))?;
         root.browse(&path, offset.unwrap_or(0)).map_err(err)
     })
     .await
@@ -172,7 +179,7 @@ async fn entries(
 #[tauri::command]
 async fn preview(state: State<'_, App>, id: i64, path: String) -> Response<String> {
     job(&state, move |s| {
-        let (root, _) = with_store(&s, |s| s.root(id))?;
+        let root = with_store(&s, |s| s.root(id))?;
         root.preview(&path).map_err(err)
     })
     .await
@@ -180,59 +187,6 @@ async fn preview(state: State<'_, App>, id: i64, path: String) -> Response<Strin
 #[tauri::command]
 async fn tools(state: State<'_, App>) -> Response<Vec<Tool>> {
     job(&state, |_| Ok(inspection::tools())).await
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Action {
-    Files,
-    Editor,
-    Terminal,
-}
-
-#[tauri::command]
-async fn open_external(state: State<'_, App>, id: i64, action: Action) -> Response<()> {
-    state
-        .external
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            (n < 12).then_some(n + 1)
-        })
-        .map_err(|_| "Limite de programas externos em andamento".to_owned())?;
-    let slot = Slot(state.external.clone());
-    job(&state, move |s| {
-        let (_root, path) = with_store(&s, |s| s.root(id))?;
-        let mut command = match action {
-            Action::Files => {
-                let mut c = std::process::Command::new("/usr/bin/dolphin");
-                c.arg(&path);
-                c
-            }
-            Action::Editor => {
-                let mut c = std::process::Command::new("/usr/bin/code");
-                c.args(["--new-window", &path]);
-                c
-            }
-            Action::Terminal => {
-                let mut c = std::process::Command::new("/usr/bin/konsole");
-                c.args(["--workdir", &path]);
-                c
-            }
-        };
-        let mut child = command
-            .current_dir("/")
-            .env("PATH", "/usr/bin")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(err)?;
-        std::thread::spawn(move || {
-            let _slot = slot;
-            let _ = child.wait();
-        });
-        Ok(())
-    })
-    .await
 }
 
 #[derive(serde::Serialize)]
@@ -289,6 +243,7 @@ async fn discover(app: AppHandle, state: State<'_, App>) -> Response<Vec<Candida
                             "package.json"
                                 | "Cargo.toml"
                                 | "go.mod"
+                                | "index.html"
                                 | "pyproject.toml"
                                 | "pom.xml"
                                 | "composer.json"
@@ -358,7 +313,7 @@ async fn search_files(state: State<'_, App>, id: i64, query: String) -> Response
     let generation = state.generation.clone();
     let requested = generation.load(Ordering::Acquire);
     job(&state, move |s| {
-        let (root, _) = with_store(&s, |s| s.root(id))?;
+        let root = with_store(&s, |s| s.root(id))?;
         let results = root
             .search(&query, || generation.load(Ordering::Acquire) != requested)
             .map_err(err)?;
@@ -405,7 +360,7 @@ fn main() {
                 jobs: Arc::new(AtomicUsize::new(0)),
                 generation: Arc::new(AtomicUsize::new(0)),
                 picker: Arc::new(AtomicUsize::new(0)),
-                external: Arc::new(AtomicUsize::new(0)),
+                git_job: Arc::new(AtomicUsize::new(0)),
             });
             let window = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, window)?
@@ -436,12 +391,12 @@ fn main() {
             entries,
             preview,
             tools,
-            open_external,
             discover,
             import,
             search_files,
             availability,
-            cancel
+            cancel,
+            clear_history
         ]);
     if let Err(e) = app.run(tauri::generate_context!()) {
         eprintln!("DevWorkspace: {e}");
